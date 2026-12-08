@@ -5,7 +5,7 @@
  * 设计约束：
  * - 只读/写伙伴目录与自己的设置文件，不碰别处；
  * - 删除 = 移动到 `<dshHome>/companion/companions-backup/<id>-<时间戳>/`，不真删；
- * - 无第三方依赖：preset.yml 用极简正则读写（只有 name/description/order 三个字段）。
+ * - 无第三方依赖：元数据用 settings.json（JSON）读写。
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -54,8 +54,8 @@ class HttpError extends Error {
  * 昵称 / 签名的长度上限（字符）。
  *
  * 存在的理由有两个，都不是「洁癖」：
- * - 昵称会进 `preset.yml` 与 `IDENTITY.md`，签名会进 `preset.yml` 与预设卡片；
- *   而 `listAgents` 每次列表都要整份读每个预设的 `preset.yml`，无上限时
+ * - 昵称会进 `settings.json` 与 `IDENTITY.md`，签名会进 `settings.json` 与预设卡片；
+ *   而 `listAgents` 每次列表都要整份读每个伙伴的 `settings.json`，无上限时
  *   一个超大值就能把设置页拖慢。
  * - 这个接口是暴露在本机 HTTP 上的（来源校验之外的纵深防御），
  *   没有长度上限的写接口等于允许无限膨胀。
@@ -70,13 +70,10 @@ function assertLength(value, max, label) {
   return text
 }
 
-/* ────────────────────────── preset.yml 读写 ──────────────────────────
- * 不引 YAML 库（保持零依赖），只支持 name / description / order 三个标量字段，
- * 但把「引号转义」和「缺失字段」两件事做对：
- * - 写：值里出现 YAML 特殊字符时才加双引号，且**同时转义 \ 与 "**（不对称转义会篡改数据）；
- *       换行一律转成 \n 转义序列，不让它破坏文件结构。
- * - 读：双引号值走与写对称的反转义；**缺失字段返回 undefined 而不是 0**
- *       （`Number('') === 0` 会让所有没有 order 的伙伴排到最前面）。
+/* ────────────────────────── settings.json 读写 ──────────────────────────
+ * 零依赖，直接用 JSON.parse / JSON.stringify：读缺失/损坏一律当空配置（不抛），
+ * 写整份重写且未传字段保留原值。**缺失 order 返回 undefined 而不是 0**
+ * （`Number('') === 0` 会让所有没有 order 的伙伴排到最前面）。
  * ------------------------------------------------------------------ */
 
 /**
@@ -98,14 +95,8 @@ function assertLength(value, max, label) {
  * 换成 JSON 后这四样**全部消失**：`JSON.parse` 自带转义与类型，
  * 没有注释要保护，也没有隐式类型化。文件名与全局设置同名（`settings.json`），
  * 且同样住在 `companion/` 下，心智一致。
- *
- * 兼容：老伙伴目录里的 `preset.yml` 由 `migrateCompanionMeta` 一次性迁移，
- * 迁移后旧文件**保留不删**（用户手工写过的内容留作回滚依据）。
  */
 export const META_FILE = 'settings.json'
-
-/** 旧格式元数据文件名，只在迁移与兜底读时使用。 */
-export const LEGACY_META_FILE = 'preset.yml'
 
 /**
  * 伙伴自己的设置（住在伙伴目录里）。
@@ -178,19 +169,12 @@ export function normalizeMeta(raw) {
  * （name 空串、其余 undefined），由调用方兜底。绝不抛——一个伙伴的元数据
  * 坏掉不该让整个伙伴列表读不出来。
  *
- * **回落旧格式**：`settings.json` 不存在但 `preset.yml` 在时，读旧文件。
- * 这样即使迁移还没跑（或迁移失败），伙伴也不会突然"没有名字"。
- *
  * @param {string} dir - 伙伴目录。
  * @returns {CompanionMeta}
  */
 export function readPresetMeta(dir) {
   const file = join(dir, META_FILE)
-  if (!existsSync(file)) {
-    const legacy = readLegacyMeta(dir)
-    if (legacy !== undefined) return legacy
-    return normalizeMeta({})
-  }
+  if (!existsSync(file)) return normalizeMeta({})
   let parsed
   try {
     parsed = JSON.parse(readText(file) || '{}')
@@ -198,39 +182,6 @@ export function readPresetMeta(dir) {
     return normalizeMeta({})
   }
   return normalizeMeta(parsed)
-}
-
-/**
- * 从旧格式 `preset.yml` 里读三个标量字段（够用的极简解析）。
- *
- * 刻意**不解析 `tools`**：旧文件里若有它，保留在 yml 里由用户自己搬过去，
- * 我们不猜 YAML 的嵌套结构——猜错会让工具静默消失或全被挡掉。
- *
- * @param {string} dir - 伙伴目录。
- * @returns {CompanionMeta|undefined} 旧文件不存在时返回 undefined。
- */
-function readLegacyMeta(dir) {
-  const legacy = join(dir, LEGACY_META_FILE)
-  if (!existsSync(legacy)) return undefined
-  const text = readText(legacy)
-  const pick = (key) => {
-    const match = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text)
-    if (!match) return undefined
-    const value = match[1].trim()
-    // 去引号（旧格式的 quote/unquote 只服务这三个标量，这里够用）
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      try { return JSON.parse(value) } catch { return value.slice(1, -1) }
-    }
-    if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1)
-    return value
-  }
-  const orderText = pick('order')
-  const order = orderText === undefined || orderText === '' ? undefined : Number(orderText)
-  return normalizeMeta({
-    name: pick('name'),
-    description: pick('description'),
-    order: Number.isFinite(order) ? order : undefined,
-  })
 }
 
 /**
@@ -271,40 +222,6 @@ export function writePresetMeta(dir, patch = {}) {
 `)
 }
 
-/**
- * 把老伙伴目录里的 `preset.yml` 迁成 `settings.json`。
- *
- * 只在 **settings.json 不存在、preset.yml 存在**时动手；迁完**保留旧文件**
- * （用户手工写过的东西留作回滚依据，也符合本插件「删除=归档不真删」的约定）。
- *
- * 旧文件是 YAML，这里用**够用的极简解析**而不是引依赖：只认顶层
- * `key: value` 三个标量键（与旧 readPresetMeta 同能力），遇到看不懂的形态
- * 就跳过——迁移是尽力而为，失败也只是让那个伙伴回落「无元数据」，
- * 不该阻止插件启动。刻意**不解析 tools**：旧文件里若有它，保留在 yml 里
- * 由用户自己搬，我们不猜 YAML 的嵌套结构。
- *
- * @param {string} dir - 伙伴目录。
- * @returns {{migrated: boolean, read?: object}} 是否迁移、以及读到的原始字段。
- */
-export function migrateCompanionMeta(dir) {
-  const target = join(dir, META_FILE)
-  const legacy = join(dir, LEGACY_META_FILE)
-  if (existsSync(target) || !existsSync(legacy)) return { migrated: false }
-
-  const meta = readLegacyMeta(dir)
-  if (meta === undefined) return { migrated: false }
-  try {
-    writePresetMeta(dir, {
-      name: meta.name,
-      description: meta.description,
-      order: meta.order,
-    })
-    return { migrated: true, read: meta }
-  } catch {
-    return { migrated: false }
-  }
-}
-
 /** 从名字生成合法 id（中文名回落使用 companion 前缀，一眼可辨是本插件创建的）。 */
 export function generateId(name, existing) {
   const slug = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
@@ -340,16 +257,6 @@ export function listAgents(paths) {
   for (const entry of readdirSync(paths.companionsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || !PRESET_ID.test(entry.name)) continue
     const dir = join(paths.companionsRoot, entry.name)
-    /*
-     * 顺手迁移旧格式元数据（preset.yml → settings.json）。
-     *
-     * 挂在列表函数里而不是 apply() 里，有两个理由：
-     * ① 列表是**唯一必然读到每个伙伴**的入口，覆盖率天然完整；
-     * ② 它已经对每个目录做了一次 readdir，迁移判断只多一次 existsSync。
-     * 迁移自身幂等（已有 settings.json 就立刻返回），失败静默——坏一个伙伴的
-     * 元数据不该让整个列表读不出来。
-     */
-    migrateCompanionMeta(dir)
     const meta = readPresetMeta(dir)
     rows.push({
       id: entry.name,
@@ -428,7 +335,7 @@ export function writeAgentFile(paths, id, file, content, { baseVersion } = {}) {
 }
 
 /**
- * 新建伙伴：生成 id、目录、六个模板 MD、preset.yml、memory/。
+ * 新建伙伴：生成 id、目录、六个模板 MD、settings.json、memory/。
  *
  * **不再生成 bundle 声明**（`cordis.patch.yml` / `package.json`）。
  * rc2 起官方预设只能由已安装的 bundle 声明，那意味着"新建伙伴 = 装包 + 重启"，
@@ -483,7 +390,7 @@ export function copyAgent(paths, sourceId, { name } = {}) {
 
   // 复制六个 MD（settings.json 由下方按新名字重写）
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-    if (!entry.isFile() || entry.name === META_FILE || entry.name === LEGACY_META_FILE) continue
+    if (!entry.isFile() || entry.name === META_FILE) continue
     if (PRESET_FILES.some((item) => item.file === entry.name)) {
       atomicWrite(join(dir, entry.name), renameIn(readText(join(srcDir, entry.name))))
     }
@@ -511,7 +418,7 @@ export function copyAgent(paths, sourceId, { name } = {}) {
  * 为什么要搬：rc2 起官方完全不再读 `.agent-presets/`，继续放那里会让"伙伴"
  * 看起来像官方预设、实际官方不看，排查时极易误判。搬走后该目录是纯粹的本插件数据。
  *
- * **只移动，不改内容**：六个 MD、memory/、changelog/、preset.yml 原样过去；
+ * **只移动，不改内容**：六个 MD、memory/、changelog/、settings.json 原样过去；
  * 旧格式遗留的 `agent.cordis.yml` 也一并保留（回滚依据，且现在已无任何作用）。
  *
  * @returns {{migrated: boolean, reason?: string, target?: string}}
@@ -536,9 +443,8 @@ export function migrateAgent(paths, id) {
 /**
  * 列出还留在旧位置、可以迁移过来的伙伴 id。
  *
- * 判据是"目录里有 settings.json / preset.yml 或六个 MD 之一"——只看目录名
+ * 判据是"目录里有 settings.json 或六个 MD 之一"——只看目录名
  * 会把用户在 `.agent-presets/` 下随手建的无关目录也算进来。
- * 两种元数据文件名都认：迁移前的旧目录只有 preset.yml。
  */
 export function listLegacyAgents(paths) {
   if (!existsSync(paths.legacyPresetsRoot)) return []
@@ -550,7 +456,6 @@ export function listLegacyAgents(paths) {
     .filter((id) => {
       const dir = join(paths.legacyPresetsRoot, id)
       return existsSync(join(dir, META_FILE))
-        || existsSync(join(dir, LEGACY_META_FILE))
         || PRESET_FILES.some((item) => existsSync(join(dir, item.file)))
     })
 }

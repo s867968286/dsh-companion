@@ -200,58 +200,13 @@ test('settings.json：缺 order 的伙伴改名后不该被写成 order 0', () =
   rmSync(home, { recursive: true, force: true })
 })
 
-test('迁移：preset.yml → settings.json，保留旧文件，字段对齐', () => {
-  /*
-   * 存量伙伴目录里是 preset.yml。迁移必须：
-   * ① 把三个字段搬到 JSON；② **保留旧文件**（用户手工写过的东西留作回滚依据）。
-   */
-  const { home, paths } = makeHome()
-  const dir = join(paths.companionsRoot, 'legacy')
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'preset.yml'), [
-    '# 手工注释',
-    'name: 莉莉',
-    'description: 温柔但直接',
-    'order: 3',
-    'tools:',
-    '  deny:',
-    '    - mnemon*',
-    '',
-  ].join('\n'), 'utf8')
-
-  const meta = readPresetMeta(dir)
-  assert.equal(meta.name, '莉莉', '迁移前应能回落读 preset.yml')
-  assert.equal(meta.description, '温柔但直接')
-  assert.equal(meta.order, 3)
-
-  // 触发迁移（listAgents 会对每个伙伴目录调用迁移）
-  listAgents(paths)
-  const parsed = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
-  assert.equal(parsed.name, '莉莉')
-  assert.equal(parsed.description, '温柔但直接')
-  assert.equal(parsed.order, 3)
-  assert.ok(existsSync(join(dir, 'preset.yml')), '旧文件必须保留，作回滚依据')
-  assert.equal(readPresetMeta(dir).name, '莉莉', '迁移后仍读得到')
-
-  // 幂等：再跑一次不改动已存在的 settings.json
-  const before = readFileSync(join(dir, 'settings.json'), 'utf8')
-  listAgents(paths)
-  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before, '迁移必须幂等')
-
-  // 已有 settings.json 时的覆盖保护：不再被 preset.yml 回改
-  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ name: '新名字' }), 'utf8')
-  listAgents(paths)
-  assert.equal(readPresetMeta(dir).name, '新名字', 'settings.json 优先，不被旧文件覆盖')
-  rmSync(home, { recursive: true, force: true })
-})
-
 test('nextOrder：跳过缺 order 的伙伴，不产生巨大序号', () => {
   const { home, paths } = makeHome()
   const a = createAgent(paths, { name: 'A' })   // order 0
   const b = createAgent(paths, { name: 'B' })   // order 1
   const orphan = join(paths.companionsRoot, 'orphan')
   mkdirSync(orphan, { recursive: true })
-  writeFileSync(join(orphan, 'preset.yml'), 'name: 外部创建\n', 'utf8') // 无 order
+  writeFileSync(join(orphan, 'settings.json'), JSON.stringify({ name: '外部创建' }), 'utf8') // 无 order
 
   assert.equal(nextOrder(paths), 2, '不能被无 order 的伙伴顶成 MAX_SAFE_INTEGER 级别')
   const c = createAgent(paths, { name: 'C' })
@@ -314,7 +269,7 @@ test('renderAllTemplates / agentCordisTemplate：模板都能渲染，不留占�
     assert.ok(!text.includes('{user}'), `${file} 不应残留 {user}`)
   }
   /*
-   * agent.cordis.yml 模板**不带**昵称占位符：昵称由 preset.yml 与 IDENTITY.md 承载，
+   * agent.cordis.yml 模板**不带**昵称占位符：昵称由 settings.json 与 IDENTITY.md 承载，
    * 预设行文件只是插件行清单（与线上预设逐字节一致，便于对照）。
    * 所以这里断言它被完整读出、且同样不含残留占位符。
    */
@@ -596,7 +551,7 @@ test('migrateAgent：把旧位置的伙伴整体搬到新位置，内容一字�
   const id = 'legacy-1'
   const from = join(paths.legacyPresetsRoot, id)
   mkdirSync(join(from, 'memory'), { recursive: true })
-  writeFileSync(join(from, 'preset.yml'), 'name: 旧伙伴\ndescription: 迁移测试\norder: 7\n', 'utf8')
+  writeFileSync(join(from, 'settings.json'), JSON.stringify({ name: '旧伙伴', description: '迁移测试', order: 7 }), 'utf8')
   writeFileSync(join(from, 'SOUL.md'), '# 灵魂\n这是人格，迁移不该动它。\n', 'utf8')
   writeFileSync(join(from, 'memory', '2026-09-01.md'), '# 9 月 1 日\n旧日记内容\n', 'utf8')
 
@@ -626,16 +581,16 @@ test('migrateAgent：把旧位置的伙伴整体搬到新位置，内容一字�
 
 test('listLegacyAgents：只认真正的伙伴目录，不误报无关目录', () => {
   /*
-   * 判据是"目录里有 preset.yml 或六个 MD 之一"——只看目录名会把用户在
+   * 判据是"目录里有 settings.json 或六个 MD 之一"——只看目录名会把用户在
    * `.agent-presets/` 下随手建的无关目录（缓存、临时目录）也算成待迁移伙伴。
    */
   const { home, paths } = makeHome()
   mkdirSync(join(paths.legacyPresetsRoot, 'real-one'), { recursive: true })
-  writeFileSync(join(paths.legacyPresetsRoot, 'real-one', 'preset.yml'), 'name: 真家伙\n', 'utf8')
+  writeFileSync(join(paths.legacyPresetsRoot, 'real-one', 'settings.json'), JSON.stringify({ name: '真家伙' }), 'utf8')
   mkdirSync(join(paths.legacyPresetsRoot, 'not-a-partner'), { recursive: true })
   writeFileSync(join(paths.legacyPresetsRoot, 'not-a-partner', 'cache.bin'), 'x', 'utf8')
   mkdirSync(join(paths.legacyPresetsRoot, 'Bad_Id'), { recursive: true })
-  writeFileSync(join(paths.legacyPresetsRoot, 'Bad_Id', 'preset.yml'), 'name: 非法id\n', 'utf8')
+  writeFileSync(join(paths.legacyPresetsRoot, 'Bad_Id', 'settings.json'), JSON.stringify({ name: '非法id' }), 'utf8')
 
   assert.deepEqual(listLegacyAgents(paths), ['real-one'])
   rmSync(home, { recursive: true, force: true })

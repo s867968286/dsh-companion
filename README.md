@@ -77,8 +77,9 @@
 > 的完整名单），而我们本地能读到的名单只覆盖全局层 —— 拿它过滤会把预设层的
 > 工具（`read`/`write`/`web_search` 等）误杀。通配仍可用，但只在全局层展开。
 
-> 老版本的 `preset.yml` 会在首次列出伙伴时**自动迁移**成 `settings.json`，
-> 旧文件保留不删（作回滚依据）。
+> **`preset.yml` 已废弃、不再读取。** 元数据一律以 `settings.json` 为准；
+> 从更老版本升级时，请把 `preset.yml` 里的 name/description/order 手工搬到同目录
+> 的 `settings.json`（本版本不再自动迁移）。
 
 > 从旧版本升级：伙伴原先在 `<dshHome>/.agent-presets/<id>/`，用
 > `node scripts/migrate-presets.mjs --apply` 搬迁（**只移动、不改内容**）。

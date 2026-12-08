@@ -53,7 +53,7 @@ export function renderAllTemplates({ name, userName = '用户' }) {
  * 保留这个函数与模板文件，是因为迁移过来的老伙伴目录里可能还有这个文件，
  * 且它记录了"人格类预设该挂哪些工具行"，作为历史参考仍有价值。
  *
- * **不接收昵称**：它是插件行清单，昵称由 `preset.yml` 与 `IDENTITY.md` 承载。
+ * **不接收昵称**：它是插件行清单，昵称由 `settings.json` 与 `IDENTITY.md` 承载。
  */
 export function agentCordisTemplate() {
   return readTemplate('agent.cordis.yml')
